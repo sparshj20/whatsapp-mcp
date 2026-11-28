@@ -714,6 +714,9 @@ func (store *MessageStore) Close() error {
 // merged monotonically so out-of-order delivery (history sync, backfill)
 // can't move it backwards.
 func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time) error {
+	if !chatAllowed(jid) {
+		return nil
+	}
 	_, err := store.db.Exec(
 		`INSERT INTO chats (jid, name, last_message_time)
 		VALUES (?, ?, ?)
@@ -739,6 +742,9 @@ func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time
 // A new row gets a NULL last_message_time, the same shape MarkChatRead and
 // UpdateChatEphemeralSettings already produce.
 func (store *MessageStore) StoreChatName(jid, name string) error {
+	if !chatAllowed(jid) {
+		return nil
+	}
 	_, err := store.db.Exec(
 		`INSERT INTO chats (jid, name)
 		VALUES (?, ?)
@@ -760,6 +766,9 @@ func (store *MessageStore) StoreChatName(jid, name string) error {
 //     (replays, late history-sync chunks, old messages flowing in) would
 //     otherwise downgrade newer state to older state.
 func (store *MessageStore) UpdateChatEphemeralSettings(jid string, expiration uint32, settingTimestamp int64) error {
+	if !chatAllowed(jid) {
+		return nil
+	}
 	if settingTimestamp == 0 {
 		return nil
 	}
@@ -912,6 +921,9 @@ func (store *MessageStore) MaxMessageTimestamp(chatJID string, ids []string) (ti
 func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, timestamp time.Time, isFromMe bool,
 	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64,
 	quotedMessageId string) error {
+	if !chatAllowed(chatJID) {
+		return nil
+	}
 	// Only store if there's actual content or media
 	if content == "" && mediaType == "" {
 		return nil
@@ -1016,6 +1028,9 @@ func (store *MessageStore) GetMessages(chatJID string, limit int) ([]Message, er
 // INSERT OR IGNORE so duplicate offer events (rare but possible) don't clobber
 // a call already in a later lifecycle state.
 func (store *MessageStore) StoreCallOffer(callID, chatJID, fromJID string, timestamp time.Time, isFromMe bool, callType string, isGroup bool) error {
+	if !chatAllowed(chatJID) {
+		return nil
+	}
 	_, err := store.db.Exec(
 		`INSERT OR IGNORE INTO calls
 		 (call_id, chat_jid, from_jid, timestamp, is_from_me, call_type, is_group, result)
@@ -2047,6 +2062,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	// and outgoing messages land in the same chat entry.
 	resolvedChat := resolveLIDChat(client, msg.Info.Chat, msg.Info.SenderAlt, msg.Info.RecipientAlt, msg.Info.IsFromMe)
 	chatJID := resolvedChat.String()
+	if !chatAllowed(chatJID) {
+		return // WHATSAPP_ALLOWED_CHATS: no storage, media download or webhook for this chat
+	}
 	// Resolve the *sender* with a sender-specific alt so that outgoing-from-self
 	// messages don't get tagged with the recipient's phone number, and incoming
 	// messages from LID-only peers get rewritten to their phone user-part when
@@ -2285,6 +2303,9 @@ type DownloadMediaResponse struct {
 
 // Store additional media info in the database
 func (store *MessageStore) StoreMediaInfo(id, chatJID, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
+	if !chatAllowed(chatJID) {
+		return nil
+	}
 	_, err := store.db.Exec(
 		"UPDATE messages SET url = ?, media_key = ?, file_sha256 = ?, file_enc_sha256 = ?, file_length = ? WHERE id = ? AND chat_jid = ?",
 		url, mediaKey, fileSHA256, fileEncSHA256, fileLength, id, chatJID,
