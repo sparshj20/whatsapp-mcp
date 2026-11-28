@@ -766,10 +766,11 @@ func (store *MessageStore) StoreChatName(jid, name string) error {
 //     (replays, late history-sync chunks, old messages flowing in) would
 //     otherwise downgrade newer state to older state.
 func (store *MessageStore) UpdateChatEphemeralSettings(jid string, expiration uint32, settingTimestamp int64) error {
-	if !chatAllowed(jid) {
+	if settingTimestamp == 0 {
 		return nil
 	}
-	if settingTimestamp == 0 {
+	if !chatAllowed(jid) {
+		rememberExcludedEphemeral(jid, ChatEphemeralSettings{Expiration: expiration, SettingTimestamp: settingTimestamp})
 		return nil
 	}
 	// INSERT only the ephemeral columns; leave name/last_message_time NULL
@@ -794,6 +795,9 @@ func (store *MessageStore) UpdateChatEphemeralSettings(jid string, expiration ui
 // inserts only its own column, leaving name/last_message_time NULL so a receipt
 // arriving before any StoreChat call doesn't fabricate placeholder metadata.
 func (store *MessageStore) MarkChatRead(jid string, readAt time.Time) error {
+	if !chatAllowed(jid) {
+		return nil
+	}
 	_, err := store.db.Exec(
 		`INSERT INTO chats (jid, last_read_time)
 		VALUES (?, ?)
@@ -810,6 +814,12 @@ func (store *MessageStore) MarkChatRead(jid string, readAt time.Time) error {
 }
 
 func (store *MessageStore) GetChatEphemeralSettings(jid string) (ChatEphemeralSettings, error) {
+	if !chatAllowed(jid) {
+		if settings, ok := excludedEphemeralSettings(jid); ok {
+			return settings, nil
+		}
+		return ChatEphemeralSettings{}, sql.ErrNoRows
+	}
 	var settings ChatEphemeralSettings
 	err := store.db.QueryRow(
 		"SELECT ephemeral_expiration, ephemeral_setting_timestamp FROM chats WHERE jid = ?",
@@ -2383,6 +2393,9 @@ func hasCompleteMediaInfo(url string, mediaKey, fileSHA256, fileEncSHA256 []byte
 
 // Function to download media from a message
 func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
+	if !chatAllowed(chatJID) {
+		return false, "", "", "", fmt.Errorf("chat %s is not in WHATSAPP_ALLOWED_CHATS", chatJID)
+	}
 	// Query the database for the message including timestamp
 	var mediaType, url string
 	var mediaKey, fileSHA256, fileEncSHA256 []byte
@@ -3602,6 +3615,9 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 		// LID store mapping populated during live message handling.
 		resolved := resolveLIDChat(client, jid, types.EmptyJID, types.EmptyJID, false)
 		chatJID := resolved.String()
+		if !chatAllowed(chatJID) {
+			continue // WHATSAPP_ALLOWED_CHATS: don't parse, log or store this chat
+		}
 
 		// Get appropriate chat name by passing the history sync conversation directly
 		name := GetChatName(client, messageStore, resolved, chatJID, conversation, "", logger)
